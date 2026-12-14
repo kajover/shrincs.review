@@ -14,6 +14,7 @@ import { appendAudit, suppressed, type AuditEntry } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { all, get, run, tx, type Db } from "./db.ts";
 import { TitleIndex } from "./dedup.ts";
+import { declineHold, heldByDeclinesSql } from "./declined-hold.ts";
 import { answeredOrPendingTaskIds } from "./tasks.ts";
 import { iso, parseJson } from "./util.ts";
 
@@ -68,15 +69,24 @@ const HAS_LIVE_OR_MERGED_WORK_SQL = (taskIdExpr: string): string =>
   `EXISTS (SELECT 1 FROM leases l WHERE l.task = ${taskIdExpr} AND (l.state IN ('active','fulfilled') OR EXISTS (SELECT 1 FROM submissions s LEFT JOIN prs p ON p.pr = s.pr WHERE s.lease = l.id AND (s.closing = 1 OR s.finding_id IS NOT NULL) AND COALESCE(p.state, 'open') IN ('open','merged')) OR EXISTS (SELECT 1 FROM prs p WHERE p.lease = l.id AND p.state IN ('open','merged'))))`;
 
 /**
- * The areas of the windowed tasks on offer now, one entry per task: open, active, no active or fulfilled lease, and
- * no open or merged answer PR. Reads active rows only. Its length is the number the window keeps between
- * `refill_below` and `size`.
+ * A task that next-task holds because enough people declined it (ADR 0045) is not on offer either: otherwise held
+ * tasks would fill the window and stop it from promoting backlog tasks. "0" (always false) when the rule is off.
+ */
+const NOT_HELD_SQL = (ctx: Ctx, taskIdExpr: string, kindExpr: string): string => {
+  const h = declineHold(ctx);
+  return h ? `NOT ${heldByDeclinesSql(h, taskIdExpr, kindExpr)}` : "1";
+};
+
+/**
+ * The areas of the windowed tasks on offer now, one entry per task: open, active, no active or fulfilled lease, no
+ * open or merged answer PR, and not held after declines (ADR 0045). Reads active rows only. Its length is the number
+ * the window keeps between `refill_below` and `size`.
  */
 function onOfferAreas(ctx: Ctx, pol: WindowPolicy): string[] {
   return all<{ targets: string }>(ctx.db,
     `SELECT t.targets FROM tasks t INDEXED BY tasks_active_available
      WHERE t.base_state = 'open' AND t.backlog = 0 AND t.kind IN (${marks(pol.kinds)}) AND t.slots > 0 AND ${notSourcing("t.")}
-       AND NOT ${HAS_LIVE_OR_MERGED_WORK_SQL("t.id")}`, ...pol.kinds)
+       AND NOT ${HAS_LIVE_OR_MERGED_WORK_SQL("t.id")} AND ${NOT_HELD_SQL(ctx, "t.id", "t.kind")}`, ...pol.kinds)
     .map((r) => windowArea(parseJson<unknown>(r.targets, [])));
 }
 
@@ -91,7 +101,7 @@ interface ActiveWindowRow {
 /** All open active-window rows of `pol.kinds`, tagging which ones are currently on offer (one index scan). */
 function activeWindowRows(ctx: Ctx, pol: WindowPolicy): ActiveWindowRow[] {
   return all<ActiveWindowRow>(ctx.db,
-    `SELECT t.id, t.kind, t.title, t.targets, CASE WHEN NOT ${HAS_LIVE_OR_MERGED_WORK_SQL("t.id")} THEN 1 ELSE 0 END AS on_offer
+    `SELECT t.id, t.kind, t.title, t.targets, CASE WHEN NOT ${HAS_LIVE_OR_MERGED_WORK_SQL("t.id")} AND ${NOT_HELD_SQL(ctx, "t.id", "t.kind")} THEN 1 ELSE 0 END AS on_offer
      FROM tasks t INDEXED BY tasks_active_available
      WHERE t.base_state = 'open' AND t.backlog = 0 AND t.kind IN (${marks(pol.kinds)}) AND t.slots > 0 AND ${notSourcing("t.")}`, ...pol.kinds);
 }

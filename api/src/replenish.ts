@@ -14,6 +14,7 @@ import {
 import { appendAudit } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { isPaused } from "./controls.ts";
+import { heldByDeclines } from "./declined-hold.ts";
 import { all, get, run, tx } from "./db.ts";
 import { postLedger } from "./ops.ts";
 import { ANSWERABLE_KINDS, answerOf, ensureSynthetic, liveState, taskRow, type SynthSpec, type TaskRow } from "./tasks.ts";
@@ -89,10 +90,12 @@ export function issuableQuestions(ctx: Ctx, cap = Number.MAX_SAFE_INTEGER): numb
     `SELECT DISTINCT l.task FROM submissions s JOIN leases l ON l.id = s.lease LEFT JOIN prs p ON p.pr = s.pr
      WHERE (s.closing = 1 AND p.state = 'merged') OR ((s.closing = 1 OR s.finding_id IS NOT NULL) AND COALESCE(p.state, 'open') = 'open')`);
   const inReview = set("SELECT DISTINCT l.task FROM prs p JOIN leases l ON l.id = p.lease WHERE p.state = 'open' AND p.lease IS NOT NULL");
+  // ADR 0045: a question that enough people declined is issued to nobody, so it is not work in hand.
+  const declined = heldByDeclines(ctx);
   let n = waiting;
   for (const t of all<TaskRow>(ctx.db, `SELECT * FROM tasks WHERE base_state = 'open'${window ? " AND backlog = 0" : ""} AND kind IN (${ANSWERABLE_KINDS.map(() => "?").join(",")}) ORDER BY id`, ...ANSWERABLE_KINDS)) {
     if (n >= cap) break;
-    if (isSourcing(t) || held.has(t.id) || submitted.has(t.id) || inReview.has(t.id)) continue;
+    if (isSourcing(t) || held.has(t.id) || submitted.has(t.id) || inReview.has(t.id) || declined.has(t.id)) continue;
     if (isPaused(ctx, t.kind, t.id) || liveState(ctx, t) !== "open" || answerOf(ctx, t) !== null) continue;
     n++;
   }

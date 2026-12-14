@@ -1,5 +1,5 @@
 # Next-task ordering (REQ-543). Applied in order; ties broken at random among the top candidates (REQ-592).
-version: dispatch-8
+version: dispatch-9
 order:
   - high-critical-review-slots
   - finding-review-slots
@@ -47,6 +47,15 @@ single_answer_kinds: [lead-research, proof-new, proof-recheck, crosstest-adapter
 # Next-task never offers a task again to a person who released a lease on it with one of these reasons. A claim by
 # name still works.
 no_reoffer_release_reasons: [already-reported, premise-doubtful, out-of-scope]
+# Questions that several people declined (ADR 0045, dispatch-9; issues 5301, 13304, 13410, 13576, 13922, 14474). The
+# rule above only skips the one person who released a task; a question answered under another task ID is never
+# "answered" by its own ID, so next-task kept offering it to everyone else, one release each. A task of a
+# single_answer_kinds kind is held once this many different people released leases on it with a reason in
+# no_reoffer_release_reasons (guardrail releases never count) and no lease on it was fulfilled: next-task offers it to
+# nobody (reason "declined-by-others" in a no-work reply), and neither the active task window nor the question pool
+# counts it as work on offer, so both refill. Nothing is stored and the task stays open: a claim by name still works,
+# and a fulfilled lease lifts the hold. Without this key, or below 1, the rule is off. [proposed value]
+declined_hold_after: 2
 # Refilling the question pool (ADR 0040, owner direction 2026-12-13, dispatch-5). This block replaces
 # seed_autospawn_when_general_slots_below, which no code ever read. The pool is the question tasks the API could issue
 # now: open lead-research tasks with a free slot, no active holder, no merged answer and no answer waiting in an open

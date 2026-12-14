@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { MAX_SUBAGENTS, envelope, followUpPolicy, newBoundary, similar, tokens, type AgentDeclaration, type Envelope, type SubagentDeclaration } from "@shrincs/checker";
 import { Schema, Struct } from "effect";
 import { appendAudit } from "./audit.ts";
+import { heldByDeclines } from "./declined-hold.ts";
 import type { Ctx } from "./context.ts";
 import { clusters, isPaused, mode, pausedScopes } from "./controls.ts";
 import { all, get, run, tx } from "./db.ts";
@@ -748,6 +749,8 @@ function rankCandidates(ctx: Ctx, p: PersonRow, cap: Capability, fams: string[],
   const newcomerTrack = String(ctx.policy.dispatch.newcomer_first_track ?? "general");
   const reasons = new Map<string, number>();
   const declined = declinedTasks(ctx, p.id);
+  // ADR 0045: questions that enough other people declined are offered to nobody (a claim by name still works).
+  const heldByOthers = heldByDeclines(ctx);
   const countsMap = allSlotCounts(ctx);
   const preload = preloadEligibility(ctx, p.id);
   const { answered, pending } = answeredOrPendingTaskIds(ctx);
@@ -771,6 +774,10 @@ function rankCandidates(ctx: Ctx, p: PersonRow, cap: Capability, fams: string[],
     if (degraded && !review) continue;
     if (declined.has(t.id)) {
       reasons.set("released-before", (reasons.get("released-before") ?? 0) + 1);
+      continue;
+    }
+    if (heldByOthers.has(t.id) && !isSourcing(t)) {
+      reasons.set("declined-by-others", (reasons.get("declined-by-others") ?? 0) + 1);
       continue;
     }
     // ADR 0043: a task on hold after guardrail releases is not offered to the models the hold covers.
