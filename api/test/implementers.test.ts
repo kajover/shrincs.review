@@ -357,7 +357,12 @@ describe("same time, same data", () => {
     expect(watch.items.some((i: any) => i.kind === "implementer-context")).toBe(true);
     const rss = await (await env.req("GET", "/api/v1/implementer/watch?scope=bip-impl&format=rss")).text();
     expect(rss).toContain("<rss");
-    expect(rss).toContain("FND-000004");
+    // The RSS feed carries the newest 200 items of the JSON feed (watchRss). On the real repository FND-000004 is no
+    // longer among them once main holds more than 200 newer records in the scope, so compare with the JSON items.
+    const newest = (watch.items as { id: string }[]).slice(0, 200);
+    expect(newest.length).toBeGreaterThan(0);
+    for (const i of newest) expect(rss).toContain(`<guid isPermaLink="false">${i.id}</guid>`);
+    expect((rss.match(/<item>/g) ?? []).length).toBe(newest.length);
     expect((await env.req("GET", "/api/v1/implementer/watch?scope=Bad Scope")).status).toBe(400);
     // No private fields anywhere in these responses.
     for (const r of routes) expect(await (await env.req("GET", r)).text()).not.toMatch(/"(email|addr_hash|address|capability|reservation)"/);
